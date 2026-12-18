@@ -32,6 +32,8 @@ pub enum DockEdge {
     #[default]
     Bottom,
     Right,
+    /// The top of the screen (the dock is the Bottom one turned upside down: `rf_win::dock::layout::edge_axes` flips it).
+    Top,
 }
 
 /// A monitor minus the dock's reservation. Leave at least one pixel of usable space.
@@ -41,6 +43,7 @@ pub fn monitor_less_band_on(monitor: [i32; 4], thickness: i32, edge: DockEdge) -
     match edge {
         DockEdge::Bottom => [left, top, right, (bottom - thickness).max(top + 1)],
         DockEdge::Right => [left, top, (right - thickness).max(left + 1), bottom],
+        DockEdge::Top => [left, (top + thickness).min(bottom - 1), right, bottom],
     }
 }
 
@@ -220,6 +223,7 @@ impl EdgePlan {
         Some(match edge {
             DockEdge::Bottom => [l, target[3], r, b],
             DockEdge::Right => [target[2], t, r, b],
+            DockEdge::Top => [l, t, r, target[1]],
         })
     }
 }

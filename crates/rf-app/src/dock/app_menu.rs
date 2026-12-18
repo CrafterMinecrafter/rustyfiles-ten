@@ -153,6 +153,8 @@ fn open_now(req: MenuRequest, started: Instant, cx: &mut App) {
         return;
     }
     let Some((scale, work, glass)) = popup_win::anchor_basis(cx) else { return };
+    // (the plane the menu is placed in: turned over for a dock at the top)
+    let (work, glass) = (popup_win::plane(work, cx), popup_win::plane(glass, cx));
     let Some((handle, hwnd, made_now)) = ensure_window(&req.glass, cx) else {
         log::warn!("dock: cannot make the app menu's window");
         return;
@@ -188,6 +190,7 @@ fn open_now(req: MenuRequest, started: Instant, cx: &mut App) {
         })
         .unwrap_or((model::WIDTH, 160.0));
     let rect = if vertical { place::beside_icon(anchor_x, glass.left, size, scale, host::size_on(host::active(cx), cx), work) } else { place::above_icon(anchor_x, glass.top, size, scale, host::size_on(host::active(cx), cx), work) };
+    let rect = popup_win::plane(rect, cx);
     host_g(cx).rect = rect;
     // show, bring to the front, then glass (in this order: the engine attaches to a window that is on the screen)
     cx.spawn(async move |cx| {
@@ -247,6 +250,7 @@ fn sections_arrived(serial: u64, sections: Vec<Section>, cx: &mut App) {
         return;
     };
     let rect = if host::vertical(cx) { place::beside_icon(anchor_x, basis.glass_top, (model::WIDTH, height), basis.scale, host::size_on(host::active(cx), cx), basis.work) } else { place::above_icon(anchor_x, basis.glass_top, (model::WIDTH, height), basis.scale, host::size_on(host::active(cx), cx), basis.work) };
+    let rect = popup_win::plane(rect, cx);
     if cx.global::<MenuHost>().rect == rect {
         return;
     }
@@ -284,7 +288,10 @@ fn watch_once(serial: u64, cx: &mut App) -> bool {
         close(CloseCause::FullScreen, cx);
         return false;
     }
-    let now = popup_win::anchor_basis(cx).map(|(scale, work, glass)| Basis { scale, work, glass_top: if host::vertical(cx) { glass.left } else { glass.top } });
+    let now = popup_win::anchor_basis(cx).map(|(scale, work, glass)| {
+        let (work, glass) = (popup_win::plane(work, cx), popup_win::plane(glass, cx));
+        Basis { scale, work, glass_top: if host::vertical(cx) { glass.left } else { glass.top } }
+    });
     if then.is_some_and(|t| basis_changed(&t, now)) {
         close(CloseCause::LayoutChanged, cx);
         return false;

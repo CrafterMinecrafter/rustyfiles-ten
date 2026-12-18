@@ -409,7 +409,7 @@ pub fn open(req: MenuRequest, cx: &mut App) {
 fn basis_of(mon: MonId, kind: host::Kind, cx: &App) -> Option<(f32, Rect, i32)> {
     let (scale, work) = host::monitor_work(cx)?;
     let glass = host::current_glass_rect_on(mon, kind, cx)?;
-    Some((scale, work, if host::vertical(cx) { glass.left } else { glass.top }))
+    Some((scale, popup_win::plane(work, cx), if host::vertical(cx) { glass.left } else { popup_win::plane(glass, cx).top }))
 }
 
 fn on_window_close(cx: &mut App) {
@@ -476,13 +476,15 @@ fn open_now(req: MenuRequest, cx: &mut App) {
     // an icon, it stood the room an icon grows into and the pointer's height in the glass above the click, issue 2069)
     let at_pointer = (req.spot == Spot::Glass && !host::vertical(cx)).then(geo::cursor).flatten();
     let rect = if let Some(c) = at_pointer {
-        place::at_pointer(c, (w, h), scale, work)
+        // (a dock at the top: the pointer is turned over with the rest, so the menu opens downward from it)
+        place::at_pointer(if host::dock_edge(cx) == rf_win::dock::layout::DockEdge::Top { (c.0, -c.1) } else { c }, (w, h), scale, work)
     } else if host::vertical(cx) {
         let y = geo::cursor().map_or(req.anchor_x.round() as i32, |(_, y)| y);
         place::beside_icon(y, glass_top, (w, h), scale, k, work)
     } else {
         place::above_icon(req.anchor_x.round() as i32, glass_top, (w, h), scale, k, work)
     };
+    let rect = popup_win::plane(rect, cx);
     host_g(cx).rect = rect;
     cx.spawn(async move |cx| {
         rf_win::window::set_dark_mode(hwnd, dark);

@@ -190,6 +190,12 @@ pub struct MiddleIsland {
     right: reorder::RightGuard,
     /// Every slot as it was drawn last (x, width; the window's units): what a drag measures the pointer against.
     last_slots: Vec<(f32, f32)>,
+    /// The One bar with window titles when its buttons do not fit even as icons: how far the row is scrolled and how far it may be (dock
+    /// units), whether it scrolls now, and the app that was in front when the row last showed it (a new one is scrolled into view).
+    task_scroll: f32,
+    task_max_scroll: f32,
+    task_overflow: bool,
+    task_front: Option<String>,
     /// The look at Escape and the buttons while an icon is in the hand.
     drag_watch: Option<gpui_kit::Task<()>>,
     /// The apps (keys) that have a window asking for attention: their icon carries a dot (`rf_win::dock::attention`).
@@ -281,6 +287,10 @@ impl MiddleIsland {
             swallow_click: false,
             right: reorder::RightGuard::default(),
             last_slots: Vec::new(),
+            task_scroll: 0.0,
+            task_max_scroll: 0.0,
+            task_overflow: false,
+            task_front: None,
             drag_watch: None,
             wanting: Vec::new(),
             badges: Vec::new(),
@@ -394,7 +404,13 @@ impl MiddleIsland {
             items = model::shape(items, hidden, &s.dock_ignored_apps, s.dock_running_divider, s.dock_show_task_manager);
         }
         // the pinned apps that are not running go to the left island when the setting says so (the home dock's only)
-        let left = if self.mon.is_home() && cx.try_global::<Settings>().is_some_and(|s| s.dock_pins_left) { take_idle_pins(&mut items) } else { Vec::new() };
+        let pins_left = cx.try_global::<Settings>().is_some_and(|s| s.dock_pins_left);
+        let left = if self.mon.is_home() && pins_left { take_idle_pins(&mut items) } else { Vec::new() };
+        // (another monitor's dock has no launchers in its left island: the same split is made inside the middle one, the pinned apps that
+        // are not running first, a line, and then the running ones, so a pin that is running does not stand among the idle ones)
+        if !self.mon.is_home() && pins_left {
+            split_idle_pins_first(&mut items);
+        }
         model::drop_lone_separator(&mut items);
         self.set_left_pins(left, cx);
         let wanting = wanting_attention(&items);
@@ -830,6 +846,10 @@ impl MiddleIsland {
     /// Windows' volume mixer shows; the system's level is not touched. An app that has played nothing has no level: the icon says so and
     /// nothing is changed. The audio service is asked on a worker (`rf_win::appvolume`: a few milliseconds).
     fn item_scrolled(&mut self, ix: usize, ev: &ScrollEvent, cx: &mut Context<Self>) {
+        // a row of task buttons that scrolls: the wheel moves the row (`wheel_scrolled`), not an app's sound
+        if self.task_overflow {
+            return;
+        }
         if self.drag.is_some() || !cx.try_global::<Settings>().is_none_or(|s| s.dock_scroll_volume) {
             return;
         }
@@ -857,6 +877,30 @@ impl MiddleIsland {
             let _ = this.update(cx, |me, cx| me.volume_shown(key, level, cx));
         })
         .detach();
+    }
+
+    /// The task row is moved by `delta` dock units (the arrows, the wheel), kept between its ends.
+    fn scroll_tasks(&mut self, delta: f32, cx: &mut Context<Self>) {
+        let to = (self.task_scroll + delta).clamp(0.0, self.task_max_scroll);
+        if to != self.task_scroll {
+            self.task_scroll = to;
+            cx.notify();
+        }
+    }
+
+    /// A press on an arrow of the task row is the arrow's, not the glass's (the double click of the show-desktop gesture, a drag).
+    fn swallow_arrow(&mut self, _cx: &mut Context<Self>) {}
+
+    /// The wheel was turned over the dock while the task row scrolls: a notch moves it by about two buttons, up or left towards the start.
+    fn wheel_scrolled(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
+        if !self.task_overflow || self.drag.is_some() {
+            return;
+        }
+        let lines = match ev.delta {
+            ScrollDelta::Lines(p) => if p.y != 0.0 { p.y } else { p.x },
+            ScrollDelta::Pixels(p) => f32::from(p.y) / WHEEL_PX_PER_LINE,
+        };
+        self.scroll_tasks(-lines * 2.0 * (plan::TASK_RUN_MIN_W + 4.0), cx);
     }
 
     /// An app's level was turned (or found to be none): its icon shows it until [`VOL_HUD_FOR`] after the last turn.
@@ -1455,6 +1499,11 @@ impl Render for MiddleIsland {
         let vertical = host::vertical(cx);
         // the One bar with window titles: a row of task buttons in the thin bar, which does not grow (thin.rs)
         let titles = super::thin::window_titles();
+        // The task row's thin glass stands on the screen's edge side of the middle island's full-height frame: at its bottom edge for a dock
+        // at the bottom, at its top edge for one at the top. `thin_off` is how far the row's glass is from the window's bottom margin edge
+        // (zero at the bottom; at the top the glass is the frame's upper strip, so it is the frame less the row).
+        let top_dock = host::dock_edge(cx) == rf_win::dock::layout::DockEdge::Top;
+        let thin_off = if top_dock { MIDDLE_HEIGHT - rf_win::dock::thin::THIN_HEIGHT } else { 0.0 };
         let physical = |b: [f32; 4]| if vertical { [b[1], b[0], b[3], b[2]] } else { b };
         // the dock's size factor: the arithmetic below is in dock units, a length is drawn as units times `k`
         let k = env.size;
@@ -1508,7 +1557,32 @@ impl Render for MiddleIsland {
         let (vw, vh) = if vertical { (physical_h, physical_w) } else { (physical_w, physical_h) };
         let real = vw - ml - mr;
         let rest_width = if real > 0.0 { real.min(self.width()) } else { self.width() };
-        let rest = if titles { plan::task_rest_layout(&self.slots, &self.running_flags(), rest_width) } else { plan::rest_layout(&self.slots, rest_width) };
+        // (the task row of the One bar: shrunk to icons, and past that scrolled between two arrows instead of heaped up)
+        let task = titles.then(|| plan::task_layout(&self.slots, &self.running_flags(), rest_width));
+        let task_overflow = task.as_ref().is_some_and(|t| t.overflow);
+        self.task_overflow = task_overflow;
+        self.task_max_scroll = task.as_ref().map_or(0.0, |t| if t.overflow { plan::task_max_scroll(t.content, rest_width) } else { 0.0 });
+        if let Some(t) = task.as_ref().filter(|t| t.overflow) {
+            // a window that came to the front is scrolled into view, once
+            let front = self.items.iter().position(|i| matches!(i, DockItem::App(a) if a.running() && a.active));
+            let front_key = front.and_then(|ix| if let DockItem::App(a) = &self.items[ix] { Some(a.key.clone()) } else { None });
+            if front_key != self.task_front {
+                if let Some(span) = front.and_then(|ix| t.spans.get(ix)) {
+                    self.task_scroll = plan::task_reveal(self.task_scroll, *span, rest_width);
+                }
+                self.task_front = front_key;
+            }
+        }
+        self.task_scroll = self.task_scroll.clamp(0.0, self.task_max_scroll);
+        let rest = match &task {
+            // (the first button stands where the left arrow ends; `scroll` moves the whole row from there)
+            Some(t) if t.overflow => {
+                let shift = plan::TASK_ARROW_W - rf_win::dock::layout::DOCK_PADDING - self.task_scroll;
+                t.spans.iter().map(|&(x, w)| (x + shift, w)).collect()
+            }
+            Some(t) => t.spans.clone(),
+            None => plan::rest_layout(&self.slots, rest_width),
+        };
         let compact = !titles && cx.try_global::<Settings>().is_some_and(|s| s.dock_compact_when_thin);
         let entry_width = compact.then(|| (rest_width - rf_win::dock::thin::Squeeze::at(0.0).removed_width(&self.slots, &rest)) * host::env_on(mon, cx).unit());
         super::thin::set_entry_width(mon, entry_width, cx);
@@ -1540,7 +1614,7 @@ impl Render for MiddleIsland {
         let pic = if titles {
             // (the thin glass, as `thin::picture` lays it at the thin end, with the buttons where the layout put them)
             plan::DockPicture {
-                glass: [ml, inset.margins[1] + MIDDLE_HEIGHT - rf_win::dock::thin::THIN_HEIGHT, rest_width, rf_win::dock::thin::THIN_HEIGHT],
+                glass: [ml, inset.margins[1] + MIDDLE_HEIGHT - rf_win::dock::thin::THIN_HEIGHT - thin_off, rest_width, rf_win::dock::thin::THIN_HEIGHT],
                 items: frame.spans.iter().map(|&(x, w)| (ml + x, w)).collect(),
                 out_of_glass: Vec::new(),
             }
@@ -1654,6 +1728,8 @@ impl Render for MiddleIsland {
         host::set_side_squeeze(mon, &sq, cx);
 
         let mut cells: Vec<AnyElement> = Vec::with_capacity(self.items.len());
+        // a scrolling task row is drawn inside a clip that stands between the two arrows: its cells are placed from the clip's left edge
+        let clip_x = if task_overflow { ml + plan::TASK_ARROW_W } else { 0.0 };
         // the icon in the hand is drawn last, over the others
         let mut held_cell: Option<AnyElement> = None;
         let drop_fill = pal.hover_fill().hsla();
@@ -1665,8 +1741,8 @@ impl Render for MiddleIsland {
             let cell = match item {
                 DockItem::Separator if titles => div()
                     .absolute()
-                    .left(u(x))
-                    .bottom(u(mb + (rf_win::dock::thin::THIN_HEIGHT - 22.0) / 2.0))
+                    .left(u(x - clip_x))
+                    .bottom(u(mb + thin_off + (rf_win::dock::thin::THIN_HEIGHT - 22.0) / 2.0))
                     .w(u(w))
                     .h(u(22.0))
                     .bg(pal.separator().hsla())
@@ -1734,12 +1810,20 @@ impl Render for MiddleIsland {
                             let r = (icon_side * 0.34).clamp(6.0, 9.0);
                             d.child(div().absolute().top(u(-1.0)).right(u(-1.0)).size(u(r)).rounded_full().bg(look::attention_dot().hsla()).border(u(1.0)).border_color(gpui::hsla(0., 0., 1., 0.9)))
                         });
-                    let hover_bg = pal.hover_fill().hsla();
+                    // A running app's button already stands on the hover plate's tone (`field_fill` is as strong as `hover_fill`), so the
+                    // pointer changed nothing on it: it goes a step stronger than the button it is on, as on Windows 10's taskbar.
+                    let hover_bg = if in_front && running {
+                        pal.press_plate().hsla()
+                    } else if running {
+                        pal.pressed_fill().hsla()
+                    } else {
+                        pal.hover_fill().hsla()
+                    };
                     div()
                         .id(("dock-item", ix))
                         .absolute()
-                        .left(u(x + dx))
-                        .bottom(u(mb + (rf_win::dock::thin::THIN_HEIGHT - plan::TASK_BTN_H) / 2.0 + up))
+                        .left(u(x + dx - clip_x))
+                        .bottom(u(mb + thin_off + (rf_win::dock::thin::THIN_HEIGHT - plan::TASK_BTN_H) / 2.0 + up))
                         .w(u(w))
                         .h(u(plan::TASK_BTN_H))
                         .rounded(u(6.0))
@@ -1998,6 +2082,53 @@ impl Render for MiddleIsland {
             }
         }
         cells.extend(held_cell);
+        // the arrows of a task row that scrolls (a wheel over the dock moves it too); one that is at its end is dimmed and does nothing
+        let arrows: Vec<AnyElement> = if task_overflow {
+            let at = self.task_scroll;
+            let step = 3.0 * (plan::TASK_RUN_MIN_W + 4.0);
+            let (hover_bg, ink) = (pal.hover_fill().hsla(), pal.text().hsla());
+            let bottom = mb + thin_off + (rf_win::dock::thin::THIN_HEIGHT - plan::TASK_BTN_H) / 2.0;
+            [("dock-tasks-back", ml, "\u{2039}", -step, at > 0.0), ("dock-tasks-forward", ml + rest_width - plan::TASK_ARROW_W, "\u{203A}", step, at < self.task_max_scroll)]
+                .into_iter()
+                .map(|(id, left, glyph, delta, live)| {
+                    let mut c = ink;
+                    c.a *= if live { 1.0 } else { 0.3 };
+                    div()
+                        .id(id)
+                        .absolute()
+                        .left(u(left))
+                        .bottom(u(bottom))
+                        .w(u(plan::TASK_ARROW_W))
+                        .h(u(plan::TASK_BTN_H))
+                        .rounded(u(6.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(u(18.0))
+                        .text_color(c)
+                        .when(live, |d| d.cursor_pointer().hover(move |s| s.bg(hover_bg)))
+                        .child(glyph)
+                        .on_mouse_down(MouseButton::Left, cx.listener(|me, _, _, cx| me.swallow_arrow(cx)))
+                        .on_click(cx.listener(move |me, _, _, cx| me.scroll_tasks(delta, cx)))
+                        .into_any_element()
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let cells: Vec<AnyElement> = if task_overflow {
+            vec![div()
+                .absolute()
+                .left(u(clip_x))
+                .top(px(0.))
+                .w(u(rest_width - 2.0 * plan::TASK_ARROW_W))
+                .h_full()
+                .overflow_hidden()
+                .children(cells)
+                .into_any_element()]
+        } else {
+            cells
+        };
 
         // The glass paints its own fill only while the engine's glass is not running. The window is bigger than the glass, so the fill is
         // the glass's rectangle in it (`pic.glass`), not the whole view; its colours are the tone's, as on main.
@@ -2042,6 +2173,7 @@ impl Render for MiddleIsland {
                         let (p, margin) = if vertical { (ev.position.y, 1) } else { (ev.position.x, 0) };
                         me.pointer_moved((f32::from(p) - host::insets_on(mon, Kind::Middle, cx).margins[margin]) / k, strength, ev.pressed_button.is_some(), cx)
                     }))
+                    .on_scroll(cx.listener(|me, ev: &ScrollEvent, _, cx| me.wheel_scrolled(ev, cx)))
                     .on_mouse_down(MouseButton::Right, cx.listener(|me, _, _, cx| me.right_down(cx)))
                     .on_mouse_up(MouseButton::Right, cx.listener(|me, ev: &MouseUpEvent, _, cx| me.row_right_click(ev.position, ev.modifiers.shift, cx)))
                     .on_mouse_down(MouseButton::Left, cx.listener(|me, ev: &MouseDownEvent, _, cx| me.pressed_at(ev.position, ev.click_count, cx)))
@@ -2067,7 +2199,8 @@ impl Render for MiddleIsland {
                         let (p, margin) = if vertical { (ev.event.position.y, 1) } else { (ev.event.position.x, 0) };
                         me.pointer_moved((f32::from(p) - host::insets_on(mon, Kind::Middle, cx).margins[margin]) / k, strength, false, cx)
                     }))
-                    .children(cells),
+                    .children(cells)
+                    .children(arrows),
             )
     }
 }
@@ -2105,6 +2238,21 @@ fn wanting_attention(items: &[DockItem]) -> Vec<String> {
 /// The index of the `n`-th app among the island's items (0-based; places and separators are skipped).
 fn nth_app(items: &[DockItem], n: usize) -> Option<usize> {
     items.iter().enumerate().filter(|(_, i)| matches!(i, DockItem::App(_))).nth(n).map(|(ix, _)| ix)
+}
+
+/// The pinned apps that are not running stand first in `items`, then a separator, then the rest (the running apps and the places, in the
+/// order they had). With no idle pin, or nothing after them, nothing changes.
+fn split_idle_pins_first(items: &mut Vec<DockItem>) {
+    let idle = take_idle_pins(items);
+    if idle.is_empty() {
+        return;
+    }
+    let mut head: Vec<DockItem> = idle.into_iter().map(DockItem::App).collect();
+    if items.iter().any(|i| matches!(i, DockItem::App(_))) {
+        head.push(DockItem::Separator);
+    }
+    head.append(items);
+    *items = head;
 }
 
 /// Takes the pinned apps that are not running out of `items` (in their order), for the left island; the rest stay as they were.
@@ -2184,6 +2332,19 @@ mod tests {
         // and off the glass there is nothing to press: the rounded corner and beyond the edge are not the island
         assert!(!shows_desktop(2, glass, &icons, (1.0, 1.0)));
         assert!(!shows_desktop(2, glass, &icons, (205.0, 36.0)));
+    }
+
+    #[test]
+    fn on_another_monitor_the_idle_pins_stand_first_then_a_line_then_the_running_apps() {
+        use rf_win::dock::{IconSource, Launch, PinnedApp};
+        let pin = |id: &str| PinnedApp { name: id.into(), aumid: Some(id.into()), exe: None, launch: Launch::Packaged(id.into()), icon: IconSource::Packaged(id.into()) };
+        let pins = vec![pin("a"), pin("b"), pin("c")];
+        let running = vec![("b".to_string(), vec![Task { hwnd: 2, title: "B".into(), pid: 2, exe: None, app_id: Some("b".into()), minimized: false, relaunch: None }])];
+        let mut items = model::merge(&pins, running, 0);
+        super::split_idle_pins_first(&mut items);
+        let keys: Vec<String> = items.iter().map(|i| match i { DockItem::App(a) => format!("{}{}", a.key, if a.running() { "!" } else { "" }), DockItem::Separator => "|".into(), _ => "?".into() }).collect();
+        let at = |k: &str| keys.iter().position(|x| x.starts_with(k)).unwrap();
+        assert!(at("a") < at("c") && at("c") < at("|") && at("|") < at("b"), "{keys:?}");
     }
 
     #[test]

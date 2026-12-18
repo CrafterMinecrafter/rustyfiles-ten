@@ -365,7 +365,7 @@ pub fn rest_layout(slots: &[Slot], width: f32) -> Vec<(f32, f32)> {
 /// The task buttons of the One bar with window titles (dock units).
 pub const TASK_BTN_H: f32 = 38.0;
 pub const TASK_PIN_W: f32 = 40.0;
-pub const TASK_RUN_W: f32 = 168.0;
+pub const TASK_RUN_W: f32 = 120.0;
 /// Minimum button width to show icon + title; narrower buttons collapse to icon-only.
 pub const TASK_TITLE_MIN_W: f32 = 88.0;
 pub const TASK_ICON: f32 = 20.0;
@@ -387,8 +387,81 @@ pub fn task_width_at_rest(slots: &[Slot], running_per_slot: &[bool]) -> f32 {
 }
 
 /// Where each task button lies at rest in an island `width` wide; `magnify::fit` shrinks them in proportion when the room is short.
+#[cfg(test)]
 pub fn task_rest_layout(slots: &[Slot], running_per_slot: &[bool], width: f32) -> Vec<(f32, f32)> {
     magnify::fit(slots, &task_widths(slots, running_per_slot), width)
+}
+
+/// The least a running app's task button gets before the row scrolls: the icon alone, as on Windows 10 (a title needs
+/// `TASK_TITLE_MIN_W`).
+pub const TASK_RUN_MIN_W: f32 = 40.0;
+/// The width of each scroll arrow at the ends of a row that does not fit.
+pub const TASK_ARROW_W: f32 = 22.0;
+
+/// The task buttons for an island `width` wide: as in [`task_rest_layout`] while they fit; when they do not, the running apps' buttons
+/// give up their titles' room down to [`TASK_RUN_MIN_W`] (none of them overlaps another); and only when even that is too much the row
+/// keeps that size and scrolls (`overflow`), `content` being the length of the whole row. The buttons overlapped before, and the
+/// icons stood in heaps over each other with thirty windows open.
+pub struct TaskLayout {
+    /// Each slot's `(x, width)` from the island's left edge, as if the island were `content` wide.
+    pub spans: Vec<(f32, f32)>,
+    /// The row's length, padding included. Never less than `width` unless the buttons are narrower than the island.
+    pub content: f32,
+    /// The row is longer than the island: it scrolls, with arrows at both ends taking [`TASK_ARROW_W`] each.
+    pub overflow: bool,
+}
+
+pub fn task_layout(slots: &[Slot], running_per_slot: &[bool], width: f32) -> TaskLayout {
+    use rf_win::dock::layout::{DOCK_PADDING, ICON_GAP};
+    let widths = task_widths(slots, running_per_slot);
+    let natural = rf_win::dock::layout::middle_width(&widths, slots.iter().filter(|s| **s == Slot::Separator).count());
+    if natural <= width || slots.len() < 2 {
+        return TaskLayout { spans: magnify::fit(slots, &widths, width), content: natural, overflow: false };
+    }
+    let separators = slots.iter().filter(|s| **s == Slot::Separator).count() as f32;
+    let gaps = (slots.len() - 1) as f32;
+    let running = slots.iter().enumerate().filter(|(ix, s)| **s == Slot::Icon && running_per_slot.get(*ix).copied().unwrap_or(false)).count() as f32;
+    let pins = widths.len() as f32 - running;
+    // the room the running buttons have when the gaps are the least and the pins keep their width
+    let room = width - 2.0 * DOCK_PADDING - separators * SEPARATOR_WIDTH - gaps * magnify::MIN_GAP - pins * TASK_PIN_W;
+    let each = if running > 0.0 { room / running } else { TASK_RUN_MIN_W };
+    if each >= TASK_RUN_MIN_W {
+        let each = each.min(TASK_RUN_W);
+        let shrunk: Vec<f32> = slots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| **s == Slot::Icon)
+            .map(|(ix, _)| if running_per_slot.get(ix).copied().unwrap_or(false) { each } else { TASK_PIN_W })
+            .collect();
+        return TaskLayout { spans: magnify::fit(slots, &shrunk, width), content: width, overflow: false };
+    }
+    // scrolls: every running button is icon-sized and the gaps are the least; the row is as long as that takes
+    let small: Vec<f32> = slots
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| **s == Slot::Icon)
+        .map(|(ix, _)| if running_per_slot.get(ix).copied().unwrap_or(false) { TASK_RUN_MIN_W } else { TASK_PIN_W })
+        .collect();
+    let content = 2.0 * DOCK_PADDING + small.iter().sum::<f32>() + separators * SEPARATOR_WIDTH + gaps * ICON_GAP.min(magnify::MIN_GAP + 2.0);
+    TaskLayout { spans: magnify::fit(slots, &small, content), content, overflow: true }
+}
+
+/// How far the row may be scrolled (dock units): the row's items, without its padding, less the room between the two arrows.
+pub fn task_max_scroll(content: f32, width: f32) -> f32 {
+    ((content - 2.0 * rf_win::dock::layout::DOCK_PADDING) - (width - 2.0 * TASK_ARROW_W)).max(0.0)
+}
+
+/// The scroll that shows the button `(x, w)` (a span of [`TaskLayout::spans`]) in full, the nearest to `scroll`.
+pub fn task_reveal(scroll: f32, span: (f32, f32), width: f32) -> f32 {
+    let rel = span.0 - rf_win::dock::layout::DOCK_PADDING;
+    let view = width - 2.0 * TASK_ARROW_W;
+    if rel < scroll {
+        rel
+    } else if rel + span.1 > scroll + view {
+        rel + span.1 - view
+    } else {
+        scroll
+    }
 }
 
 /// One picture of the middle island, in LOGICAL px in the window's own coordinates (the window is bigger than the glass: `margins`
@@ -590,6 +663,43 @@ mod tests {
         let tight = task_rest_layout(&slots, &running, 160.0);
         let last = tight.last().unwrap();
         assert!(last.0 + last.1 <= 160.0 + 0.01);
+    }
+
+    #[test]
+    fn a_crowded_task_row_shrinks_to_icons_and_then_scrolls_instead_of_overlapping() {
+        let n = 30;
+        let slots = vec![Slot::Icon; n];
+        let running = vec![true; n];
+        let no_overlap = |t: &TaskLayout| t.spans.windows(2).all(|p| p[0].0 + p[0].1 <= p[1].0 + 0.01);
+        // room for all at their full width: nothing changes
+        let wide = task_width_at_rest(&slots, &running);
+        let t = task_layout(&slots, &running, wide);
+        assert!(!t.overflow && no_overlap(&t));
+        assert!((t.spans[0].1 - TASK_RUN_W).abs() < 0.01);
+        // too little for titles, enough for icons: the buttons shrink, none overlaps, nothing scrolls
+        let t = task_layout(&slots, &running, 1500.0);
+        assert!(!t.overflow && no_overlap(&t), "{:?}", t.spans);
+        assert!(t.spans.iter().all(|s| s.1 >= TASK_RUN_MIN_W - 0.01));
+        let last = t.spans.last().unwrap();
+        assert!(last.0 + last.1 <= 1500.0 + 0.01);
+        // not even icons fit: icon-sized buttons that do not overlap, and a row that scrolls
+        let t = task_layout(&slots, &running, 600.0);
+        assert!(t.overflow && no_overlap(&t));
+        assert!(t.spans.iter().all(|s| (s.1 - TASK_RUN_MIN_W).abs() < 0.01));
+        let last = t.spans.last().unwrap();
+        assert!((last.0 + last.1 + rf_win::dock::layout::DOCK_PADDING - t.content).abs() < 0.01);
+        let max = task_max_scroll(t.content, 600.0);
+        assert!(max > 0.0);
+        // the end of the row is reachable between the arrows, and a fitting row has nothing to scroll
+        assert!((max + (600.0 - 2.0 * TASK_ARROW_W) - (t.content - 2.0 * rf_win::dock::layout::DOCK_PADDING)).abs() < 0.01);
+        assert_eq!(task_max_scroll(300.0, 600.0), 0.0);
+        // revealing a button: left of the view, right of it, and one already in view
+        let view = 600.0 - 2.0 * TASK_ARROW_W;
+        assert_eq!(task_reveal(500.0, t.spans[2], 600.0), t.spans[2].0 - rf_win::dock::layout::DOCK_PADDING);
+        let far = t.spans[25];
+        let s = task_reveal(0.0, far, 600.0);
+        assert!((s + view - (far.0 - rf_win::dock::layout::DOCK_PADDING + far.1)).abs() < 0.01);
+        assert_eq!(task_reveal(s, far, 600.0), s);
     }
 
     #[test]

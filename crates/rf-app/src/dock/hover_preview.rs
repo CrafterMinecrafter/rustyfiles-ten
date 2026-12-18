@@ -330,9 +330,14 @@ fn show_now(key: String, started: Instant, cx: &mut App) {
     let unknown = sources.iter().take(cards.len()).filter(|s| s.is_none()).count();
     let probe_took = probe_started.elapsed();
     // Never taller than the room above the dock: a layout that would not fit has its boxes capped (the rows are not cut off).
-    let layout = preview::layout_in(&sources, work.width() as f32 / scale, if host::vertical(cx) { work.height() as f32 / scale } else { preview::room_above(glass.top, scale, host::size_on(host::active(cx), cx), work) });
+    // (a dock at the top is the bottom one turned upside down: the preview is placed in the flipped plane, where the room "above" the
+    // glass is the room under it on the screen, and turned back; without this the room was one pixel and the preview a strip)
+    let flip_top = host::dock_edge(cx) == rf_win::dock::layout::DockEdge::Top;
+    let (work_p, glass_top_p) = if flip_top { (rf_win::dock::layout::edge_axes(work, rf_win::dock::layout::DockEdge::Top), rf_win::dock::layout::edge_axes(glass, rf_win::dock::layout::DockEdge::Top).top) } else { (work, glass.top) };
+    let layout = preview::layout_in(&sources, work.width() as f32 / scale, if host::vertical(cx) { work.height() as f32 / scale } else { preview::room_above(glass_top_p, scale, host::size_on(host::active(cx), cx), work_p) });
     let size = layout.size();
-    let rect = if host::vertical(cx) { preview::beside_icon(info.anchor_x.round() as i32, glass.left, size, scale, host::size_on(host::active(cx), cx), work) } else { preview::above_icon(info.anchor_x.round() as i32, glass.top, size, scale, host::size_on(host::active(cx), cx), work) };
+    let rect = if host::vertical(cx) { preview::beside_icon(info.anchor_x.round() as i32, glass.left, size, scale, host::size_on(host::active(cx), cx), work) } else { preview::above_icon(info.anchor_x.round() as i32, glass_top_p, size, scale, host::size_on(host::active(cx), cx), work_p) };
+    let rect = if flip_top { rf_win::dock::layout::edge_axes(rect, rf_win::dock::layout::DockEdge::Top) } else { rect };
     let dark = info.glass.borrow().dark();
     let (count, hidden, anchor) = (cards.len(), grid.hidden, info.anchor_x.round() as i32);
     let _ = handle.update(cx, |v, _, cx| v.set_cards(cards, layout, info.icon.clone(), info.icon_small.clone(), scale, cx));
@@ -416,7 +421,7 @@ fn look_once(generation: u64, cx: &mut App) -> bool {
     // the preview, or from an icon up out of the dock's window, is never reported by the toolkit's hover events. Read it here; the
     // machine ignores a repeat of what it already knows.
     if let (Some(cursor), Some((scale, _, glass))) = (geo::cursor(), popup_win::anchor_basis(cx))
-        && { let edge = host::dock_edge(cx); let axes = |r| rf_win::dock::layout::edge_axes(r, edge); let pointer = if host::vertical(cx) { (cursor.1, cursor.0) } else { cursor }; preview::pointer_away(pointer, axes(rect), axes(glass), scale, host::size_on(host::active(cx), cx)) }
+        && { let edge = host::dock_edge(cx); let axes = |r| rf_win::dock::layout::edge_axes(r, edge); let pointer = match edge { rf_win::dock::layout::DockEdge::Right => (cursor.1, cursor.0), rf_win::dock::layout::DockEdge::Top => (cursor.0, -cursor.1), rf_win::dock::layout::DockEdge::Bottom => cursor }; preview::pointer_away(pointer, axes(rect), axes(glass), scale, host::size_on(host::active(cx), cx)) }
     {
         feed(Input::Icon(None), cx);
         feed(Input::Preview(false), cx);

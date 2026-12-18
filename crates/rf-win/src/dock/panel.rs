@@ -5,7 +5,7 @@
 //! A panel is an ordinary (activatable) pop-up window of the dock process. The islands are never activated (see `island.rs`), a panel
 //! is: it takes the keyboard while it is open and gives it back to the window that had it when it closes.
 
-use super::layout::{DockEdge, Rect, px};
+use super::layout::{DockEdge, Rect, edge_axes, px};
 
 /// The gap between an island's visible glass and the panel above it, logical px.
 pub const GAP: f32 = 8.0;
@@ -63,6 +63,8 @@ pub fn place(glass: Rect, size: (f32, f32), scale: f32, side: Side, work: Rect) 
 pub fn place_on_edge(glass: Rect, size: (f32, f32), scale: f32, side: Side, work: Rect, edge: DockEdge) -> Rect {
     match edge {
         DockEdge::Bottom => place(glass, size, scale, side, work),
+        // flip the vertical axis, place above the bottom edge, and flip back so the panel opens below the top dock
+        DockEdge::Top => edge_axes(place(edge_axes(glass, edge), size, scale, side, edge_axes(work, edge)), edge),
         DockEdge::Right => {
             let right = (glass.left - px(GAP, scale)).min(work.right).max(work.left + 1);
             let w = px(size.0, scale).clamp(1, right - work.left);
@@ -93,6 +95,10 @@ pub fn clear_of_islands(panel: Rect, others: &[Rect], scale: f32, work: Rect, ed
                 .max(work.top + 1);
             let top = (bottom - panel.height()).max(work.top);
             Rect::from_xywh(panel.left, top, panel.width(), (bottom - top).max(1))
+        }
+        DockEdge::Top => {
+            let flipped: Vec<Rect> = others.iter().map(|o| edge_axes(*o, edge)).collect();
+            edge_axes(clear_of_islands(edge_axes(panel, edge), &flipped, scale, edge_axes(work, edge), DockEdge::Bottom), edge)
         }
         DockEdge::Right => {
             let right = others
@@ -611,6 +617,24 @@ mod tests {
         assert_eq!(clear.right, middle.left - 8);
         assert_eq!(clear.width(), placed.width(), "it moves in whole");
         assert!(work.covers(&clear));
+    }
+
+    #[test]
+    fn top_edge_panels_open_below_and_clear_the_middle_island() {
+        let work = Rect::new(0, 0, 1920, 1080);
+        let left = Rect::from_xywh(12, 4, 300, 48);
+        let middle = Rect::from_xywh(500, 4, 920, 72);
+        let right = Rect::from_xywh(1608, 4, 300, 48);
+        let start = place_on_edge(left, (642.0, 720.0), 1.0, Side::Left, work, DockEdge::Top);
+        assert_eq!(start.top, left.bottom + 8);
+        assert_eq!(start.left, left.left);
+        assert!(work.covers(&start));
+        let clear = clear_of_islands(start, &[middle], 1.0, work, DockEdge::Top);
+        assert_eq!(clear.top, middle.bottom + 8);
+        assert_eq!(clear.height(), start.height());
+        let cc = place_on_edge(right, (360.0, 400.0), 1.0, Side::Right, work, DockEdge::Top);
+        assert_eq!((cc.top, cc.right), (right.bottom + 8, right.right));
+        assert!(work.covers(&cc));
     }
 
     #[test]

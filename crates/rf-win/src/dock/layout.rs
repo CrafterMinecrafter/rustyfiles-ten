@@ -51,6 +51,8 @@ pub fn edge_axes(rect: Rect, edge: DockEdge) -> Rect {
     match edge {
         DockEdge::Bottom => rect,
         DockEdge::Right => Rect::new(rect.top, rect.left, rect.bottom, rect.right),
+        // upside down: the screen's top is the bottom of the flipped plane, and flipping again gives the rectangle back
+        DockEdge::Top => Rect::new(rect.left, -rect.bottom, rect.right, -rect.top),
     }
 }
 
@@ -257,7 +259,8 @@ pub fn islands_sized_on_edge(work: Rect, scale: f32, side_scale: f32, widths: Wi
     // A vertical dock's side columns are as wide as their OWN size makes them, not at least the middle island: smaller side islands
     // kept the dock's width and only their text got smaller (cheyckit on Discord, 2026-12-13).
     let at_least_middle = side_tall && edge != DockEdge::Right;
-    let bottom = edge == DockEdge::Bottom;
+    // (the top edge is the bottom one turned upside down, so it takes the same arrangements)
+    let bottom = edge != DockEdge::Right;
     let layout = islands_sized_cross(edge_axes(work, edge), scale, side_scale, widths, at_least_middle, side_base, apps_left && bottom, left_centred.filter(|_| bottom));
     Islands {
         left: edge_axes(layout.left, edge),
@@ -481,6 +484,29 @@ mod tests {
         let reserve = Rect::new(-80, 100, 0, 1540);
         let usable = Rect::new(-1920, 100, -80, 1540);
         assert_eq!(placement_area_on_edge(usable, Some(reserve), work, DockEdge::Right), work);
+    }
+
+    #[test]
+    fn top_edge_mirrors_bottom_without_overlap_or_coordinate_drift() {
+        let work = Rect::new(-1920, 100, 0, 1180);
+        let widths = Widths { left: 240.0, middle: 600.0, right: 200.0 };
+        for scale in [1.0, 1.25, 1.5] {
+            let i = islands_on_edge(work, scale, widths, SIDE_HEIGHT, DockEdge::Top);
+            assert_eq!(i.left.top, work.top + px(MARGIN_BOTTOM, scale));
+            assert_eq!(i.middle.top, i.left.top);
+            assert_eq!(i.right.top, i.left.top);
+            assert_eq!(i.middle.height(), px(MIDDLE_HEIGHT, scale));
+            assert!(i.left.right + px(MIN_GAP, scale) <= i.middle.left);
+            assert!(i.middle.right + px(MIN_GAP, scale) <= i.right.left);
+            let p = placements_on_edge(&i, work, scale, false, DockEdge::Top);
+            assert!(p.middle.window.covers(&i.middle));
+            assert!(work.covers(&p.middle.window));
+            assert!(p.middle.window.bottom > i.middle.bottom, "headroom extends downward");
+            assert_eq!(edge_axes(edge_axes(i.middle, DockEdge::Top), DockEdge::Top), i.middle);
+        }
+        let reserve = Rect::new(-1920, 100, 0, 180);
+        let usable = Rect::new(-1920, 180, 0, 1180);
+        assert_eq!(placement_area_on_edge(usable, Some(reserve), work, DockEdge::Top), work);
     }
 
     #[test]

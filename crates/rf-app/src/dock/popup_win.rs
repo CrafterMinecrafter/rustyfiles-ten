@@ -55,6 +55,12 @@ pub fn open_hidden<V: Render + 'static>(
 
 /// The primary monitor's scale, its work area and the dock's middle glass (device px): what a pop-up above an icon is placed from.
 /// `None` before the dock has a layout.
+/// A rectangle in the plane pop-ups are placed in: the screen's own, except for a dock at the top, which is the bottom one turned upside
+/// down (`layout::edge_axes`), so a pop-up is placed "above" the icon in the turned plane and turned back (the same call does both).
+pub fn plane(r: Rect, cx: &App) -> Rect {
+    if super::host::dock_edge(cx) == rf_win::dock::layout::DockEdge::Top { rf_win::dock::layout::edge_axes(r, rf_win::dock::layout::DockEdge::Top) } else { r }
+}
+
 pub fn anchor_basis(cx: &App) -> Option<(f32, Rect, Rect)> {
     let (scale, work) = super::host::monitor_work(cx)?;
     let glass = super::host::visible_glass_rect(super::host::Kind::Middle, cx)?;
