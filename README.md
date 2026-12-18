@@ -1,3 +1,18 @@
+## rustyfiles-ten: what is changed in this fork
+
+A fork of [gelenmedya/rustyfiles](https://github.com/gelenmedya/rustyfiles) (base: 1.3.0-beta.1) whose dock looks and works like Windows 10's taskbar.
+The original README follows below.
+
+- **The dock can stand at the top of the screen.** Settings > Dock > Dock position: bottom, right or top. Panels, previews and menus open below a dock at the top.
+- **A task row that does not heap up.** The window titles on the buttons shrink to icons when the row is crowded, and when even icons do not fit the row scrolls: arrows at both ends and the mouse wheel. The window that came to the front is scrolled into view.
+- **Running apps are easy to tell.** A running app's button lights up stronger under the pointer. On another monitor the pinned apps that are not running stand first, then a line, then the running ones.
+- **Defaults of this fork:** dock on, pinned apps on the left, window titles, the "show desktop" strip, all tray icons, performance mode, the search hidden, a solid look, the GPU renderer, no automatic update.
+- **Install:** download the archive from [Releases](https://github.com/CrafterMinecrafter/rustyfiles-ten/releases) and run `install.cmd`. It closes the program, replaces the files (the old ones are copied to `backup-<date>`) and starts it again.
+
+Know before you use it: the top edge was tried on one PC only, the binaries are not signed, and rustyfiles must not be started as administrator (the tray icons of ordinary programs do not reach an elevated tray host). Tests that expect the original defaults are marked `#[ignore]` in this fork.
+
+---
+
 <p align="center">
   <b>English</b> ·
   <a href="README.zh-CN.md">简体中文</a> ·
